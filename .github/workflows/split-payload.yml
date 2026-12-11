@@ -1,0 +1,30 @@
+name: split payload parts
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Download build artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p art parts
+          gh run download 48774954821 -R "$GITHUB_REPOSITORY" -n sheng-macos-27 -D art
+          ls -l art
+      - name: Split images
+        run: |
+          set -e
+          unzip -o art/*.zip payload.img boot.img -d art
+          split -b 8388608 -d art/payload.img parts/payload.part.
+          split -b 8388608 -d art/boot.img parts/boot.part.
+          cd parts && sha256sum * > SHA256SUMS.txt && ls -l | tail -5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-payload-parts
+          path: parts
+          retention-days: 3
