@@ -1,0 +1,25 @@
+name: publish parts to release
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  pub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download parts artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p parts
+          gh run download 48793226664 -R "$GITHUB_REPOSITORY" -n boot-payload-parts -D parts
+          ls -l parts | head
+      - name: Create release and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete parts-20261211 -R "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          gh release create parts-20261211 -R "$GITHUB_REPOSITORY" --title "parts-20261211" --notes "payload/boot parts for local flashing"
+          cd parts && for f in *; do gh release upload parts-20261211 "$f" -R "$GITHUB_REPOSITORY"; done
