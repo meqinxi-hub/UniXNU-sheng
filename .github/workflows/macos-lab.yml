@@ -50,6 +50,19 @@ jobs:
         with:
           path: device
           submodules: recursive
+      - name: Point the root store at the macos partition
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          old = 'static const char wanted[] = "userdata";'
+          new = 'static const char wanted[] = "macos";'
+          for header in list(Path('device').rglob('RootLayout.h')) + list(Path('UniXNU').rglob('RootLayout.h')):
+              text = header.read_text()
+              if old in text:
+                  header.write_text(text.replace(old, new))
+                  print('patched', header)
+          PYTHON
+          grep -rn 'wanted\[\]' device UniXNU --include=RootLayout.h || true
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
