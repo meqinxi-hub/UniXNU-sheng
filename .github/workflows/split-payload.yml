@@ -19,9 +19,11 @@ jobs:
       - name: Split images
         run: |
           set -e
-          unzip -o art/*.zip payload.img boot.img -d art
-          split -b 8388608 -d art/payload.img parts/payload.part.
-          split -b 8388608 -d art/boot.img parts/boot.part.
+          ls -lR art | head -30
+          P=$(find art -name payload.img | head -1)
+          B=$(find art -name boot.img | head -1)
+          split -b 8388608 -d "$P" parts/payload.part.
+          split -b 8388608 -d "$B" parts/boot.part.
           cd parts && sha256sum * > SHA256SUMS.txt && ls -l | tail -5
       - uses: actions/upload-artifact@v4
         with:
