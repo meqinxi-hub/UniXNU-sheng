@@ -142,6 +142,41 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Pin locked FreeBSD sources
+        run: |
+          python3 - <<'PYTHON'
+          import json, shutil, subprocess
+          from pathlib import Path
+
+          # Ath12kWifi/tools/fetch-sources.py clones freebsd-src at the tip of
+          # releng/15.1, but tools/source-lock.json names an exact commit on that
+          # branch. Fetch the locked commit so the verification in
+          # prepare-macos-install.py sees the pinned revision instead of a moved tip.
+          module = Path('device/drivers/Ath12kWifi')
+          spec = json.loads((module / 'tools/source-lock.json').read_text())['freebsd']
+          target = module / 'deps/freebsd'
+          paths = [path.strip('/') for path in spec['paths']]
+
+          def revision(directory):
+              result = subprocess.run(['git', '-C', str(directory), 'rev-parse', 'HEAD'],
+                                      capture_output=True, text=True)
+              return result.stdout.strip() if result.returncode == 0 else ''
+
+          if revision(target) == spec['commit']:
+              print('freebsd: already at ' + spec['commit'])
+          else:
+              if target.exists():
+                  shutil.rmtree(target)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['git', 'init', '-q', str(target)], check=True)
+              subprocess.run(['git', '-C', str(target), 'remote', 'add', 'origin', spec['url']], check=True)
+              subprocess.run(['git', '-C', str(target), 'config', 'core.sparseCheckout', 'true'], check=True)
+              subprocess.run(['git', '-C', str(target), 'sparse-checkout', 'set', '--no-cone', *paths], check=True)
+              subprocess.run(['git', '-C', str(target), 'fetch', '--depth', '1', '--filter=blob:none',
+                              'origin', spec['commit']], check=True)
+              subprocess.run(['git', '-C', str(target), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+              print('freebsd: pinned at ' + revision(target))
+          PYTHON
       - name: Prepare installation
         working-directory: UniXNU
         run: |
