@@ -21,7 +21,7 @@ on:
         default: sheng-macos27-kernel-v1-d509f7e4757a27f5-43684813634
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}
@@ -242,6 +242,18 @@ jobs:
             cp "$target/userdata/userdata-root.json" artifacts/
             zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
+      - name: Repack boot image for first-boot Data reset
+        run: |
+          target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
+          python3 device/scripts/repack-sheng-boot.py "$target/boot/boot.img" artifacts/boot-install.img --kernel-arg data-reset=1 --core UniXNU
+          ls -l artifacts/boot-install.img
+      - name: Publish boot-install release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete boot-install --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          gh release create boot-install --repo "$GITHUB_REPOSITORY" --title boot-install --notes "first boot with data-reset=1"
+          gh release upload boot-install artifacts/boot-install.img --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v4
         with:
           name: sheng-macos-27
