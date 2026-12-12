@@ -15,6 +15,10 @@ on:
         description: Export cached XNU objects and the SDK for a local build
         type: boolean
         default: false
+      kernel_only:
+        description: Build only the kernel and its integrity sidecar
+        type: boolean
+        default: false
       kernel_cache_key:
         description: Kernel cache to export
         type: string
@@ -201,9 +205,29 @@ jobs:
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
           fi
       - name: Build images
+        if: ${{ !inputs.kernel_only }}
         id: build-images
         working-directory: device
         run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+      - name: Build kernel only
+        if: inputs.kernel_only
+        working-directory: UniXNU
+        run: ./unixnu build kernel --os macos-27
+      - name: Seal kernel-only artifact
+        if: inputs.kernel_only
+        run: |
+          target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
+          mkdir artifacts
+          cp "$target" artifacts/kernel.macho
+          python3 UniXNU/scripts/seal-source-crypto-kernel.py artifacts/kernel.macho
+          sha256sum artifacts/kernel.macho artifacts/kernel.macho.crypto-hmac.json
+      - uses: actions/upload-artifact@v4
+        if: inputs.kernel_only
+        with:
+          name: sheng-kernel-13g
+          path: artifacts/
+          retention-days: 2
+          compression-level: 0
       - name: Publish shader inventory
         if: always()
         uses: actions/upload-artifact@v4
@@ -230,6 +254,7 @@ jobs:
           subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
           PY
       - name: Stage device artifacts
+        if: ${{ !inputs.kernel_only }}
         env:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
         run: |
@@ -243,11 +268,13 @@ jobs:
             zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
       - name: Repack boot image for first-boot Data reset
+        if: ${{ !inputs.kernel_only }}
         run: |
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
           python3 device/scripts/repack-sheng-boot.py "$target/boot/boot.img" artifacts/boot-install.img --kernel-arg data-reset=1 --core UniXNU
           ls -l artifacts/boot-install.img
       - name: Publish boot-install release
+        if: ${{ !inputs.kernel_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -255,6 +282,7 @@ jobs:
           gh release create boot-install --repo "$GITHUB_REPOSITORY" --title boot-install --notes "first boot with data-reset=1"
           gh release upload boot-install artifacts/boot-install.img --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.kernel_only }}
         with:
           name: sheng-macos-27
           path: artifacts/
