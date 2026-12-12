@@ -1,0 +1,133 @@
+name: sheng kernel only
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core commit with the last known-good kernel build
+        type: string
+        default: 450802bfecf02e4e4e6b97aac78bf2338e46245c
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-only-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      UNIXNU_IPSW_JOBS: 16
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+    steps:
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - name: Check out core sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.core_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Restore build inputs
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-build-v1-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-build-v1-${{ runner.os }}-
+          path: |
+            UniXNU/out/feeds
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+      - name: Install build tools
+        run: |
+          brew install dtc llvm llvm@22 lld lld@22 cmake mtools ninja bison pkgconf unifdef openssl@3 zstd blacktop/tap/ipsw
+          echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Identify kernel SDK cache
+        id: kernel-sdk
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os, subprocess
+          from pathlib import Path
+          version = subprocess.check_output(['xcodebuild', '-version']) + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
+          key = 'sheng-macos27-kernel-v1-' + hashlib.sha256(version).hexdigest()[:16]
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write('key=' + key + '\n')
+          PYTHON
+      - name: Restore kernel compile records
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          restore-keys: ${{ steps.kernel-sdk.outputs.key }}-
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/xnu-inputs.json
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Pin locked FreeBSD sources
+        run: |
+          python3 - <<'PYTHON'
+          import json, shutil, subprocess
+          from pathlib import Path
+          module = Path('device/drivers/Ath12kWifi')
+          spec = json.loads((module / 'tools/source-lock.json').read_text())['freebsd']
+          target = module / 'deps/freebsd'
+          paths = [path.strip('/') for path in spec['paths']]
+          def revision(directory):
+              result = subprocess.run(['git', '-C', str(directory), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+              return result.stdout.strip() if result.returncode == 0 else ''
+          if revision(target) != spec['commit']:
+              if target.exists():
+                  shutil.rmtree(target)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['git', 'init', '-q', str(target)], check=True)
+              subprocess.run(['git', '-C', str(target), 'remote', 'add', 'origin', spec['url']], check=True)
+              subprocess.run(['git', '-C', str(target), 'config', 'core.sparseCheckout', 'true'], check=True)
+              subprocess.run(['git', '-C', str(target), 'sparse-checkout', 'set', '--no-cone', *paths], check=True)
+              subprocess.run(['git', '-C', str(target), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', spec['commit']], check=True)
+              subprocess.run(['git', '-C', str(target), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+          print('freebsd:', revision(target))
+          PYTHON
+      - name: Prepare installation
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          ./unixnu fetch --os macos-27
+          python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+      - name: Build kernel
+        working-directory: UniXNU
+        run: ./unixnu build kernel --os macos-27
+      - name: Seal kernel
+        run: |
+          target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
+          mkdir artifacts
+          cp "$target" artifacts/kernel.macho
+          python3 UniXNU/scripts/seal-source-crypto-kernel.py artifacts/kernel.macho
+          sha256sum artifacts/kernel.macho artifacts/kernel.macho.crypto-hmac.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-kernel-13g
+          path: artifacts/
+          retention-days: 2
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: kernel-build-logs
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/*.log
+          retention-days: 2
