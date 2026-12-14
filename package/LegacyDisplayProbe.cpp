@@ -268,7 +268,6 @@ void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const 
     native_legacy_swap_validation_result=accepted;native_legacy_swap_validation_reason=reason;
     native_legacy_swap_request=(uintptr_t)request;native_legacy_swap_surface=(uintptr_t)surface;
     native_legacy_swap_validation_checkpoint(accepted,reason,request,surface);
-    // The backlight follows the display (LidClamshell.h lid_display_from_swap): dark from the blank frame of a display turned off.
     const enum lid_display_state display=lid_display_from_swap(accepted,reason);
     if(display!=LidDisplaySame && sheng_backlight_display)sheng_backlight_display(display==LidDisplayOn);
 }
@@ -544,11 +543,10 @@ extern void sheng_battery_probe(void);
 extern void sheng_audio_probe(void);
 extern void sheng_buttons_probe(void);
 extern void sheng_backlight_probe(void);
-extern "C" void sheng_devauth_probe(void) __attribute__((weak_import));   // macOS builds only (ShengDevauthProbe.cpp), keyboard=1
 extern "C" void sheng_keyboard_probe(void) __attribute__((weak_import));
 extern "C" void sheng_sleep_probe(void) __attribute__((weak_import));
-extern "C" void sheng_fingerprint_probe(void) __attribute__((weak_import));
 extern "C" void sheng_dpu_probe(void);
+extern "C" void sheng_display_standby_probe(void) __attribute__((weak_import));
 // IOKit's busy services while the registry is not quiet: the network configuration names interfaces only once IOKit is quiet (or after its
 // 240 s limit), and the TimeSync clock manager waits for quiet too, so a service whose matching never ends holds up the network, TimeSync
 // and everything waiting on them (macOS run28: en0 named after 240 s, WindowServer waiting on clocksyncd). Every 10 s for 10 minutes, while
@@ -644,11 +642,10 @@ void native_legacy_display_late_probe(void) {
     sheng_audio_probe();
     sheng_buttons_probe();
     sheng_backlight_probe();
-    if (sheng_devauth_probe) sheng_devauth_probe();
     if (sheng_keyboard_probe) sheng_keyboard_probe();
     if (sheng_sleep_probe) sheng_sleep_probe();
-    if (sheng_fingerprint_probe) sheng_fingerprint_probe();
     sheng_dpu_probe();
+    if (sheng_display_standby_probe) sheng_display_standby_probe();
     native_hid_input_probe();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");

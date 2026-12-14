@@ -29,6 +29,7 @@
 #include "GeniI2c.h"
 #include "LidClamshell.h"
 #include "ShengPowerPolicy.h"
+#include "ShengDisplayStandby.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -43,6 +44,9 @@ extern "C" {extern volatile int32_t native_backlight_stats[16];}
 // The last brightness asked for: [0] level, [1] fade in milliseconds; [2] request timer runs, [3] fades begun from a request; [4] interrupts
 // with no status bit set, [5] the last status an interrupt saw.
 extern "C" {volatile int32_t native_backlight_request[6];}
+// Stage 1A KTZ8866A/B BL_EN (0x08 bit 6) gating telemetry: [0] gate enabled, [1] eng A readback,
+// [2] eng B readback, [3] disable writes ok, [4] enable writes ok, [5] live enabled mask (bit 0/1).
+extern "C" {volatile uint32_t native_backlight_bl_en[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
@@ -54,7 +58,8 @@ constexpr uint32_t kGccVote = 0x52008;
 // gcc-sm8550.c: wrap1 core_2x 18, core 19, m_ahb 20, s_ahb 21, s1 23; i2c hub s_ahb 7, core 8, s2 12.
 constexpr uint32_t kVoteBits = (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 23) | (1u << 7) | (1u << 8) | (1u << 12);
 constexpr uint32_t kHalt[] = {0x23294, 0x23284, 0x2327c, 0x23280, 0x1813c, 0x23140, 0x23144, 0x1703c};
-constexpr uint8_t kAddress = 0x11, kBrtLsb = 0x04, kBrtMsb = 0x05;
+constexpr uint8_t kAddress = 0x11, kBrtLsb = SHENG_KTZ8866_REG_BRT_LSB, kBrtMsb = SHENG_KTZ8866_REG_BRT_MSB,
+                  kBlEn = SHENG_KTZ8866_REG_BL_EN, kBlEnBit = SHENG_KTZ8866_BL_EN_BIT;
 // The range CoreBrightness works in. The top level stands for kMaxNits: the panel's luminance has not been measured, so these set the slider's
 // scale, not an absolute brightness. kMidNits is CoreBrightness's own default.
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -146,17 +151,24 @@ void seIrq(void *context) {
 
 class ShengBacklight : public IOService {
     OSDeclareDefaultStructors(ShengBacklight)
-    // What one engine is doing: reading the level at start, then writing LSB and MSB of the newest level asked for.
-    enum Step : uint8_t {StepNone, StepReadLsb, StepReadMsb, StepWriteLsb, StepWriteMsb};
-    struct Engine {GeniI2c bus; Step step; bool started, usable; uint8_t lsb; int32_t written; uint32_t sending; uint64_t deadline;};
+    // What one engine is doing: reading the level + BL_EN at start, then writing LSB/MSB and gating BL_EN bit 6 on 0/non-zero transitions.
+    enum Step : uint8_t {StepNone, StepReadLsb, StepReadMsb, StepReadBlEn, StepWriteBlEnPre, StepWriteLsb, StepWriteMsb, StepWriteBlEnPost};
+    struct Engine {
+        GeniI2c bus;
+        Step step;
+        bool started, usable, blEnValid, blEnabled;
+        uint8_t lsb, blEnBase;
+        int32_t written;
+        uint32_t sending;
+        uint64_t deadline;
+    };
     Engine engine[2] = {};
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *fade = nullptr, *tick = nullptr, *attachTimer = nullptr, *request = nullptr, *lid = nullptr, *wake = nullptr;
     IOInterruptEventSource *inbox = nullptr;
     uint32_t level = 0, from = 0, to = 0, target = 0, attachTries = 0;
     uint64_t start = 0, period = 0;
-    bool irqMode = false, published = false;
-
+    bool irqMode = false, published = false, blEnGate = true;
     static uint64_t now() {return mach_absolute_time();}
     static uint64_t after(uint32_t ms) {uint64_t delta = 0; nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &delta); return now() + delta;}
 
@@ -166,7 +178,16 @@ class ShengBacklight : public IOService {
         if (!e.usable || geni_i2c_busy(&e.bus)) return;
         int rc = 0;
         if (!e.started) {e.step = StepReadLsb; rc = geni_i2c_start_read(&e.bus, kBrtLsb);}
-        else if (e.written != (int32_t)target) {e.sending = target; e.step = StepWriteLsb; rc = geni_i2c_start_write(&e.bus, kBrtLsb, (uint8_t)(target & 7));}
+        else if (e.written != (int32_t)target) {
+            e.sending = target;
+            if (e.sending > 0 && blEnGate && e.blEnValid && !e.blEnabled) {
+                e.step = StepWriteBlEnPre;
+                rc = geni_i2c_start_write(&e.bus, kBlEn, sheng_ktz8866_bl_en_value(e.blEnBase, 1));
+            } else {
+                e.step = StepWriteLsb;
+                rc = geni_i2c_start_write(&e.bus, kBrtLsb, (uint8_t)(target & 7));
+            }
+        }
         else {e.step = StepNone; return;}
         if (rc) {e.step = StepNone; return;}
         e.deadline = after(kStepDeadlineMs);
@@ -191,9 +212,37 @@ class ShengBacklight : public IOService {
             e.started = true; e.written = -1; native_backlight_stats[3 + i] = -1;
             break;
         case StepReadMsb:
-            e.started = true;
             e.written = ok ? (int32_t)(((uint32_t)e.bus.data << 3) | (e.lsb & 7)) : -1;
             native_backlight_stats[3 + i] = e.written;
+            if (ok) {
+                rc = geni_i2c_start_read(&e.bus, kBlEn);
+                if (!rc) {e.step = StepReadBlEn; break;}
+            }
+            e.started = true;
+            e.blEnValid = false;
+            break;
+        case StepReadBlEn:
+            e.started = true;
+            if (ok) {
+                native_backlight_bl_en[1 + i] = e.bus.data;
+                if ((e.bus.data & kBlEnBit) != 0) {
+                    e.blEnBase = e.bus.data;
+                    e.blEnValid = true;
+                    e.blEnabled = true;
+                    native_backlight_bl_en[5] = native_backlight_bl_en[5] | (1u << i);
+                }
+            }
+            break;
+        case StepWriteBlEnPre:
+            if (ok) {
+                e.blEnabled = true;
+                native_backlight_bl_en[4] = native_backlight_bl_en[4] + 1;
+                native_backlight_bl_en[5] = native_backlight_bl_en[5] | (1u << i);
+                rc = geni_i2c_start_write(&e.bus, kBrtLsb, (uint8_t)(e.sending & 7));
+                e.step = StepWriteLsb;
+                break;
+            }
+            e.written = (int32_t)e.sending;
             break;
         case StepWriteLsb:
             if (ok) {rc = geni_i2c_start_write(&e.bus, kBrtMsb, (uint8_t)((e.sending >> 3) & 0xff)); e.step = StepWriteMsb; break;}
@@ -202,6 +251,17 @@ class ShengBacklight : public IOService {
         case StepWriteMsb:
             e.written = (int32_t)e.sending;
             if (ok) native_backlight_stats[2] = (int32_t)e.sending;
+            if (ok && e.sending == 0 && target == 0 && blEnGate && e.blEnValid && e.blEnabled) {
+                rc = geni_i2c_start_write(&e.bus, kBlEn, sheng_ktz8866_bl_en_value(e.blEnBase, 0));
+                if (!rc) {e.step = StepWriteBlEnPost; break;}
+            }
+            break;
+        case StepWriteBlEnPost:
+            if (ok) {
+                e.blEnabled = false;
+                native_backlight_bl_en[3] = native_backlight_bl_en[3] + 1;
+                native_backlight_bl_en[5] = native_backlight_bl_en[5] & ~(1u << i);
+            }
             break;
         default:
             break;
@@ -517,6 +577,15 @@ public:
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         if (!registerSleepWakeInterest(&sleepWake, nullptr, nullptr)) IOLog("sheng backlight: no sleep/wake interest\n");
 #endif
+        uint32_t blEnArg = 1;
+        PE_parse_boot_argn("backlight-bl-en", &blEnArg, sizeof blEnArg);
+        blEnGate = (blEnArg != 0);
+        native_backlight_bl_en[0] = blEnGate ? 1u : 0u;
+        native_backlight_bl_en[1] = 0xffffffffu;
+        native_backlight_bl_en[2] = 0xffffffffu;
+        native_backlight_bl_en[3] = 0u;
+        native_backlight_bl_en[4] = 0u;
+        native_backlight_bl_en[5] = 0u;
         for (unsigned i = 0; i < 2; ++i) {
             const GeniIo io = {ioRead, ioWrite, (void *)gSe[i].va};
             uint32_t config = 0;

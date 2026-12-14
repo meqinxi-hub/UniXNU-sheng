@@ -806,6 +806,13 @@ static void touchIrq(void *) {
     __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gTouchIrqEvents);
 }
+// Display standby TDDI guard: non-blocking signal from ShengDisplayStandby after 0x11 -> 0x29 wake.
+extern "C" { volatile uint32_t native_touch_wake_diag[6]; }
+extern "C" void sheng_touch_post_display_wake(void) {
+    __atomic_fetch_add(&native_touch_wake_diag[0], 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gTouchIrqEvents);
+}
 static bool armTouchIrq(Session &s) {
     gTouchPin = reinterpret_cast<volatile uint32_t *>(s.tlmmIrq.va);
     uint32_t cfg = gTouchPin[0x8 / 4];
