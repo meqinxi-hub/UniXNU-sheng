@@ -324,7 +324,7 @@ ramdisk_max_bytes = 199229440
 
 ["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
 # Requires UniXNU PR #347 (fingerprint) and PR #340 (focus_pen) runtime integration.
-"fingerprint" = true
+"fingerprint" = false
 "focus_pen" = true
 "target" = "macos27"
 "build" = "26C5035r"

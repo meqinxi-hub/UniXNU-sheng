@@ -291,6 +291,7 @@ extern volatile uint32_t native_bluetooth_processes[4] __attribute__((weak_impor
 extern volatile uint64_t native_bluetooth_ibs[8] __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_discovery[18] __attribute__((weak_import));
 extern size_t sheng_bluetooth_hci_dump(char *, size_t, uint64_t *) __attribute__((weak_import));
+extern size_t sheng_bt_coex_diag(char *, size_t) __attribute__((weak_import));
 extern char *volatile native_bluetooth_boot_text __attribute__((weak_import));
 extern volatile uint32_t native_bluetooth_boot_text_length __attribute__((weak_import));
 extern volatile uint32_t qbt_transport_activity[4] __attribute__((weak_import));
@@ -420,6 +421,11 @@ extern volatile uint32_t native_touch_edge_install[3] __attribute__((weak_import
 extern volatile uint32_t native_touch_hid_multi[3] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
 extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
+#if defined(__APPLE__)
+extern unsigned qcom_dwc3_format_diag(char *, unsigned) __attribute__((weak_import));
+#else
+extern unsigned qcom_dwc3_format_diag(char *, unsigned) __attribute__((weak));
+#endif
 extern volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import));
 extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
 // NativeAdrenoPublish.cpp: per process name that opened the GPU, and the processes that asked the Metal discovery for its plugin.
@@ -1892,6 +1898,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
           native_bluetooth_processes[0],native_bluetooth_processes[1],native_bluetooth_processes[2],native_bluetooth_processes[3]);
       at=put(out,at,cap,row,sizeof row);
     }
+    if(&sheng_bt_coex_diag) {
+      char coex[220];
+      if(sheng_bt_coex_diag(coex,sizeof coex)) {
+        snprintf(row,sizeof row,"[bluetooth coex] %s",coex);
+        at=put(out,at,cap,row,sizeof row);
+      }
+    }
     if(&native_bluetooth_boot_state && native_bluetooth_boot_state[0]) {
       volatile uint32_t *s=native_bluetooth_boot_state;
       snprintf(row,sizeof row,boot_log_bluetooth_boot_format,
@@ -2244,6 +2257,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       at = put(out, at, cap, row, sizeof row);
       snprintf(row, sizeof row, "[usb host] role=%x n=%u xhci=%x cmd=%x sts=%x port=%x/%x hcs=%x dev=%u last=%x", native_usb_stats[44], native_usb_stats[45], native_usb_stats[46], native_usb_stats[47], native_usb_stats[48], native_usb_stats[49], native_usb_stats[50], native_usb_stats[51], native_usb_stats[52], native_usb_stats[53]);
       at = put(out, at, cap, row, sizeof row);
+      if (qcom_dwc3_format_diag) {
+        char usb_pol[184];
+        if (qcom_dwc3_format_diag(usb_pol, sizeof usb_pol)) {
+          snprintf(row, sizeof row, "[usb policy] %s", usb_pol);
+          at = put(out, at, cap, row, sizeof row);
+        }
+      }
     }
     snprintf(row, sizeof row, boot_log_battery_format,
              native_battery_stats[0], native_battery_stats[1], native_battery_stats[2], native_battery_stats[3], native_battery_stats[4],
